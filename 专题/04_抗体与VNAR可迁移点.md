@@ -1,7 +1,7 @@
 ---
 topic: 抗体与 VNAR 可迁移点
 axis: 抗体应用
-related_models: [AlphaFold3, Boltz-1, Boltz-2, Chai-1, RFAA, Chroma, IgGM, AntiBMPNN, AbMPNN, AnewOmni, BoltzGen, APM, TorchCraft, SeedProteo, Proteina-Complexa, SAbDab2, Pallatom2]
+related_models: [AlphaFold3, Boltz-1, Boltz-2, Chai-1, RFAA, Chroma, IgGM, AntiBMPNN, AbMPNN, AnewOmni, BoltzGen, APM, TorchCraft, SeedProteo, Proteina-Complexa, SAbDab2, Pallatom2, Promera2]
 status: 初稿
 verified_at: 2026-11-04
 ---
@@ -9,7 +9,7 @@ verified_at: 2026-11-04
 # 抗体与 VNAR 可迁移点
 
 > **研究轴**：抗体/纳米抗体场景下的可复用模块、数据、指标与工程约束
-> **关联模型篇章**：[01_全原子表示与生成范式](01_全原子表示与生成范式.md)、[02_训练数据构成与切分](02_训练数据构成与切分.md)、[03_评测体系与可复现性](03_评测体系与可复现性.md)、[模型篇章/Pallatom2](../模型篇章/Pallatom2/README.md)
+> **关联模型篇章**：[01_全原子表示与生成范式](01_全原子表示与生成范式.md)、[02_训练数据构成与切分](02_训练数据构成与切分.md)、[03_评测体系与可复现性](03_评测体系与可复现性.md)、[模型篇章/Pallatom2](../模型篇章/Pallatom2/README.md)、[模型篇章/Promera2](../模型篇章/Promera2/README.md)
 > **记录人**：待填
 > **最后更新**：2026-11-04
 
@@ -98,6 +98,18 @@ verified_at: 2026-11-04
 
 ---
 
+### 3.5 人类 VHH 框架固定反传设计路径（Promera-2，2026-12-29 新增）
+
+- **做法**：不走骨架扩散，而是用自训共折叠模型的 **trunk PAE**（免扩散、确定、可微）优化 VHH `prompt` 中 `#` 标出的 CDR 序列概率（`probs` PGD 投影到 20 标准氨基酸单纯形，默认 150 步、温度余弦 1.0→0.01），再做温度退火分叉精修（`refine`：80 步、第 40 步峰顶 1.15 分 4 支降温）+ 4 个 scoring checkpoint（3 个独立 run）平均 CDR-ipTM（`mean_cdr_iptm`）排序。配套 anti-Goodhart 防线包括：trunk/diffusion 双镜像过滤器（防距离空间 PAE 出现的镜像高置信假阳性，实测被 diffusion 标记的 58 个镜像可疑设计上机 0 结合）、4 critic 表位接触 Jaccard ≥ 0.7 一致性过滤、外部双模型共折叠 DockQ 一致性（在 APJ 战役中使用 ESMFold2 + Boltz-2）。
+- **湿实验边界（均已核实）**：
+  - BenchBench 正式 17 靶 Top 24：55/408（13.5%）SPR 结合、15/17 靶有 binder（覆盖第 1，命中率次于 BindCraft2 13.8%）；分组看**膜蛋白 ECD 8 靶贡献 19.3%（37/192）与 7/8 命中**，而**可溶细胞因子/生长因子 9 靶只有 8.3%（18/216）与 8/9 命中**——在可溶细胞因子上不应盲目期待两位数命中率；PD-L1 一靶贡献 17 个 binder（17/24）。
+  - 亲和力成熟/成药性未控：作者未做 developability 控制与多浓度 Kd 测定（BenchBench 汇总 apparent Kd 中位数 310 nM）；APJ GPCR 设计只产生 1 个候选部分激动剂 **Design 043**（88 个设计上机 cAMP 发光初筛，52% 信号下降、表观 EC50 38 nM），作者明确声明**未测 Design 043 与 APJ 的结合、也未证明发光效应依赖 APJ**，证据等级仅到「候选级 proof-of-concept」。
+  - 官方 README 硬性限定：*Design, refinement, scoring and selection have been tested only for VHHs against single-chain protein targets*；代码 `check_target` 也强制 `target` 链 `type` 为 `protein`。
+- **对 VNAR 的迁移判断与实操顺序（【推断】）**：
+  1. **接口可零改代码适配**：自定义框架 CSV（`name,sequence,cdrh1_len,cdrh2_len,cdrh3_len`，三个 `<cdr>` 占位符必填、可设长度 0 冻结该 CDR）或直接给 `refine` 传 VNAR 序列和标好 `#` 的 `prompt` 即可跑——`prompt` 里的 `#` 同时决定可改位点与 `cdr_iptm` 的计算残基集合。
+  2. **必须先过两个代码/模型级门槛**：① 默认 **`design.allow_cysteine: false`** 会禁止新增 Cys——对常靠框架/互补位二硫键稳定构象的 VNAR 必须显式打开 `true` 并锁定保守骨架 Cys（不标 `#`），防止破坏关键二硫键或引入游离 Cys；② trunk PAE / critic 是在人类 VHH 与通用蛋白分布上训练的，对 VNAR 的分数校准可能系统性偏移。
+  3. **验证顺序**：先拿团队已有 BLI/SPR 结果的 VNAR binder 与序列近缘阴性对照跑 `promera2 score` 测 AP/AUROC，确认 critic 对 VNAR 有基本区分力后，再从阳性 VNAR 出发做保守 `refine`（开 `allow_cysteine=true`、锁骨架 Cys、调低温如 `max=0.7`、开 `scoring.mirror_filter.policy=trunk`）+ 跨家族 refold 复核（Mol-1 / OpenDDE）+ liabilities 人工审计，最后小批量湿实验确认命中，而不是直接把人类 VHH 的 13.5% 外推到 VNAR。
+
 ## 4. 可借用指标
 
 | 指标 | 用途 | 注意事项（沿用 03 的口径要求） |
@@ -139,6 +151,7 @@ verified_at: 2026-11-04
 | TorchCraft | 冻结 AF3 的 test-time 优化 | 序列 logits + CDR 限定；无需训练 | 4/4 minibinder、4/4 VHH | 单靶耗时；置信度自洽偏差 |
 | SeedProteo | AF3 式 atom14 + MRF 解码 | 靶标口袋条件 | 2 靶 70–80% hit、pM 级【未核实】 | 仅 2 靶，证据薄 |
 | Proteina-Complexa | 全原子 binder（非 Ig） | 潜空间 flow matching + test-time search | 133 靶、>1M 候选、最高 63.5% hit【论文自称】 | 不做抗体 |
+| Promera-2 | 人类 VHH 对单链蛋白靶 de novo CDR 与局部精修；BenchBench 15/17 靶命中、55/408（13.5%）【核实预印本】 | `#` prompt 框架固定机制 + 自定义框架 CSV；trunk PAE 免扩散反传；4 critic 共识；trunk MirrorScore 镜像过滤 | 自家 trunk PAE 导出的 `cdr_iptm`（`mean_cdr_iptm`）与 `score` 指标；另提供扩散尺度 ipTM / ipSAE | 只测过 VHH–单链蛋白靶；默认禁 Cys（`allow_cysteine=false`）不利 VNAR 二硫键；分母含 mirror designs；不控 developability；APJ 功能设计仅为未证结合的候选 |
 
 ---
 
